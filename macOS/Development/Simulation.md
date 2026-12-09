@@ -93,6 +93,10 @@ use “Space for Aurora changed from … to …” without assuming why it chang
 
 This is a presentation prototype. It does not create an account or grant ownership, and the live installer keeps its existing Recovery handoff. Production integration requires the resumable target-account creation and Preboot finalization described in Aurora's `work/sep-stub-account-20261011/README.md`; the original script is not a complete resume/finalization backend.
 
+## Windows demo
+
+`--windows-mock` adds an experimental, dummy Windows install flow to the simulation. See [WINDOWS-MOCK.md](WINDOWS-MOCK.md).
+
 ## Flow renders
 
 `--render-flow=DIRECTORY` (debug builds only, refused by release builds) drives simulation sessions through the real pages offscreen and writes each step to a PNG: system chooser, Partitions on this Mac (light and dark), Shrink macOS and its size screen, the password sheet, installing, Finish setup in Recovery, Use free space and its size screen, the Erase and Reset sheets, the row's ⋯ menu, the Reset review, no room and two macOS installs. It ends with the Installer Log window (see [InstallerLog.md](InstallerLog.md)) at each filter level: mid-download, while the simulated helper runs a command, and after a failed Recovery handoff, with search, in light and dark appearance. The window is drawn with its title bar in an offscreen window. Run it from the preview bundle (`Packaging/build-aurora-preview.sh`) so the app's own resources load. Liquid Glass can't be captured offscreen, so renders draw buttons in the bordered style macOS 15 uses, and the ⋯ menu, an AppKit menu, is drawn from the same items. Sheets are composited over their page.
