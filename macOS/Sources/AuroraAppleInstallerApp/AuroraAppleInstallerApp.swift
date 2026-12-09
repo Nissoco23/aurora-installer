@@ -130,6 +130,7 @@ final class InstallerApplicationDelegate: NSObject, NSApplicationDelegate, NSWin
       if ProcessInfo.processInfo.arguments.contains("--simulate")
         || ProcessInfo.processInfo.arguments.contains(where: {
           $0.hasPrefix("--preview-screen=") || $0.hasPrefix("--render-flow=")
+            || $0.hasPrefix("--render-windows-mock=")
         })
       {
         fputs("Simulation requires a debug build. Refusing to launch the live installer.\n", stderr)
@@ -167,6 +168,7 @@ final class InstallerApplicationDelegate: NSObject, NSApplicationDelegate, NSWin
       ProcessInfo.processInfo.arguments.contains("--simulate")
       || ProcessInfo.processInfo.arguments.contains(where: {
         $0.hasPrefix("--preview-screen=") || $0.hasPrefix("--render-flow=")
+          || $0.hasPrefix("--render-windows-mock=")
       })
       || Bundle.main.object(forInfoDictionaryKey: "AuroraPreviewOnly") as? Bool == true
     if !simulated, let directory = InstallerLogFile.defaultDirectory() {
@@ -179,8 +181,10 @@ final class InstallerApplicationDelegate: NSObject, NSApplicationDelegate, NSWin
 
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
     #if DEBUG
-      // The flow renderer ends the app itself once every image is written.
-      if CommandLine.arguments.contains(where: { $0.hasPrefix("--render-flow=") }) {
+      // The flow renderers end the app themselves once every image is written.
+      if CommandLine.arguments.contains(where: {
+        $0.hasPrefix("--render-flow=") || $0.hasPrefix("--render-windows-mock=")
+      }) {
         return false
       }
     #endif
@@ -209,6 +213,22 @@ final class InstallerApplicationDelegate: NSObject, NSApplicationDelegate, NSWin
         }
         Task { @MainActor in
           await FlowRenderer.run(directory: directory)
+          NSApplication.shared.terminate(nil)
+        }
+        return
+      }
+      if let argument = CommandLine.arguments.first(where: {
+        $0.hasPrefix("--render-windows-mock=")
+      }) {
+        // The Windows demo's pages, offscreen, as --render-flow draws the rest.
+        let directory = URL(
+          fileURLWithPath: String(argument.dropFirst("--render-windows-mock=".count)))
+        NSApp.setActivationPolicy(.accessory)
+        DispatchQueue.main.async {
+          for window in NSApp.windows { window.orderOut(nil) }
+        }
+        Task { @MainActor in
+          await WindowsMockRenderer.run(directory: directory)
           NSApplication.shared.terminate(nil)
         }
         return
@@ -317,7 +337,7 @@ struct AuroraAppleInstallerApp: App {
   /// nothing planned against one channel is installed from the other.
   @State private var liveSession: InstallerSession?
   @State private var selection = AuroraInstallationSelection()
-  @State private var choosingSystem = true
+  @State private var choosingSystem = !Self.launchesInWindowsMock
   @State private var checkedPendingInstallation = false
   @State private var showsRemoval = false
   /// The startup container chosen with Erase on the Partitions screen.
@@ -342,13 +362,65 @@ struct AuroraAppleInstallerApp: App {
   @State private var channelCheck = UUID()
   #if DEBUG
     @State private var simulation = SimulationControls()
+    /// The Windows demo on screen, when it was chosen; see WINDOWS-MOCK.md.
+    @State private var windowsMock: WindowsMockFlow? = Self.launchWindowsMock()
   #endif
+  /// The chooser's Windows demo tile is selected. Debug simulation only.
+  @State private var choosesWindowsMock = Self.launchesInWindowsMock
   @State private var generation = UUID()
 
   private var isSimulation: Bool {
     #if DEBUG
       return ProcessInfo.processInfo.arguments.contains("--simulate")
         || Bundle.main.object(forInfoDictionaryKey: "AuroraPreviewOnly") as? Bool == true
+    #else
+      return false
+    #endif
+  }
+
+  /// `--windows-mock-step=NAME` opens the Windows demo on that page.
+  private static var launchesInWindowsMock: Bool {
+    #if DEBUG
+      return WindowsMockSwitches.isEnabled(isSimulation: launchIsSimulation)
+        && WindowsMockSwitches.launchStep() != nil
+    #else
+      return false
+    #endif
+  }
+
+  private static var launchIsSimulation: Bool {
+    #if DEBUG
+      return ProcessInfo.processInfo.arguments.contains("--simulate")
+        || Bundle.main.object(forInfoDictionaryKey: "AuroraPreviewOnly") as? Bool == true
+    #else
+      return false
+    #endif
+  }
+
+  #if DEBUG
+    @MainActor private static func launchWindowsMock() -> WindowsMockFlow? {
+      guard launchesInWindowsMock, let step = WindowsMockSwitches.launchStep() else { return nil }
+      return makeWindowsMock(step: step)
+    }
+
+    /// The demo's checks read this Mac; nothing else does.
+    @MainActor private static func makeWindowsMock(step: WindowsMockStep = .eligibility)
+      -> WindowsMockFlow
+    {
+      let flow = WindowsMockFlow(
+        eligibility: .thisMac, bypassesEligibility: WindowsMockSwitches.bypassesEligibility(),
+        disk: .probe(), device: .inspect(isSimulation: false))
+      flow.go(to: step)
+      return flow
+    }
+  #endif
+
+  /// Whether the chooser offers the Windows demo: the demo switch is on, and
+  /// Developer mode is on or this Mac passes the demo's check.
+  private var showsWindowsMockTile: Bool {
+    #if DEBUG
+      return WindowsMockSwitches.isEnabled(isSimulation: isSimulation)
+        && (developerMode || WindowsMockEligibility.thisMac.isEligible)
     #else
       return false
     #endif
@@ -382,8 +454,14 @@ struct AuroraAppleInstallerApp: App {
       AuroraWelcomeView(
         selection: $selection, device: .inspect(isSimulation: isSimulation),
         channel: selectedChannel,
-        distributions: DeveloperMode.distributions(isOn: developerMode)
+        distributions: DeveloperMode.distributions(isOn: developerMode),
+        showsWindowsMock: showsWindowsMockTile, windowsMockSelected: $choosesWindowsMock
       ) {
+        #if DEBUG
+          if showsWindowsMockTile, choosesWindowsMock {
+            windowsMock = Self.makeWindowsMock()
+          }
+        #endif
         choosingSystem = false
         generation = UUID()
       }
@@ -395,7 +473,9 @@ struct AuroraAppleInstallerApp: App {
   @ViewBuilder
   private var flowContent: some View {
     #if DEBUG
-      if isSimulation {
+      if isSimulation, choosesWindowsMock, let windowsMock {
+        WindowsMockFlowView(flow: windowsMock, onChooseSystem: leaveWindowsMock)
+      } else if isSimulation {
         SimulationDashboard(
           controls: simulation, selection: selection, onSessionAvailable: { liveSession = $0 },
           onRemoveLinux: { showsRemoval = true },
@@ -431,6 +511,16 @@ struct AuroraAppleInstallerApp: App {
         choosingSystem = true
         generation = UUID()
       })
+  }
+
+  /// Back from the Windows demo to the chooser.
+  private func leaveWindowsMock() {
+    #if DEBUG
+      windowsMock?.stop()
+      windowsMock = nil
+    #endif
+    choosingSystem = true
+    generation = UUID()
   }
 
   /// The channel the selected profile reads: the Release channel menu's
@@ -572,9 +662,9 @@ struct AuroraAppleInstallerApp: App {
         Button("Choose a System") {
           liveSession?.cancelPrefetchOnQuit()
           liveSession = nil
-          choosingSystem = true
-          generation = UUID()
-        }.disabled(!choosingSystem && liveSession?.canChangeChannel != true)
+          leaveWindowsMock()
+        }.disabled(
+          !choosingSystem && liveSession?.canChangeChannel != true && !showsWindowsMockFlow)
         Divider()
         Button("Erase Linux…") {
           removalTarget = nil
@@ -671,6 +761,15 @@ struct AuroraAppleInstallerApp: App {
     liveSession?.existingInstallationChannel ?? channel
   }
 
+  /// The Windows demo is on screen instead of an installer page.
+  private var showsWindowsMockFlow: Bool {
+    #if DEBUG
+      return !choosingSystem && choosesWindowsMock && windowsMock != nil
+    #else
+      return false
+    #endif
+  }
+
   /// Developer mode can be turned on or off while the user is choosing a
   /// system or reviewing a plan, never while an installation or removal runs.
   private var canToggleDeveloperMode: Bool {
@@ -737,6 +836,11 @@ struct AuroraAppleInstallerApp: App {
     let preference = ReleaseChannelPreference()
     let usedDeveloperChannel = channel.map(DeveloperMode.isDeveloperChannel) ?? false
     preference.select(DeveloperMode.choiceAfterLeaving(preference.stored))
+    // The Windows demo tile may leave the chooser with Developer mode.
+    if !showsWindowsMockTile, choosesWindowsMock {
+      choosesWindowsMock = false
+      if !choosingSystem { leaveWindowsMock() }
+    }
     let regular = DeveloperMode.selectionAfterLeaving(selection)
     let changedSelection = regular != selection
     selection = regular

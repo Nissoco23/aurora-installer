@@ -25,6 +25,9 @@ struct AuroraWelcomeView: View {
   var channel: ReleaseChannel?
   /// Developer mode may add distributions that aren't ready for everyone.
   var distributions: [AuroraDistribution]
+  /// Debug simulation only: a Windows demo tile after the distributions.
+  var showsWindowsMock = false
+  @Binding var windowsMockSelected: Bool
   var onContinue: () -> Void
   /// Reports laid-out frames by identifier, for layout tests.
   private var onLayoutFrame: ((String, CGRect) -> Void)?
@@ -36,12 +39,15 @@ struct AuroraWelcomeView: View {
     selection: Binding<AuroraInstallationSelection>, device: MacHeaderDisplay = .unknown,
     channel: ReleaseChannel? = nil,
     distributions: [AuroraDistribution] = AuroraDistribution.installable,
+    showsWindowsMock: Bool = false, windowsMockSelected: Binding<Bool> = .constant(false),
     onContinue: @escaping () -> Void, onLayoutFrame: ((String, CGRect) -> Void)? = nil
   ) {
     self._selection = selection
     self.device = device
     self.channel = channel
     self.distributions = distributions
+    self.showsWindowsMock = showsWindowsMock
+    self._windowsMockSelected = windowsMockSelected
     self.onContinue = onContinue
     self.onLayoutFrame = onLayoutFrame
   }
@@ -74,7 +80,7 @@ struct AuroraWelcomeView: View {
       .layoutPriority(1)
       .chooserFrame("choices", to: onLayoutFrame)
       // The notice and Continue never scroll away.
-      Text(Self.notice(for: selection.distribution))
+      Text(noticeText)
         .font(InstallerTheme.caption).foregroundStyle(.secondary)
         .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
         .inPageColumn(alignment: .center).padding(.top, Space.s)
@@ -95,9 +101,9 @@ struct AuroraWelcomeView: View {
 
   private var choices: some View {
     VStack(alignment: .leading, spacing: Space.s) {
-      sectionTitle("Distribution")
+      sectionTitle(showsWindowsMock ? "System" : "Distribution")
       distributionGrid
-      if selection.distribution.supportsDesktop {
+      if !windowsMockChosen, selection.distribution.supportsDesktop {
         sectionTitle("Desktop").padding(.top, Space.m)
         desktopChoice
       }
@@ -106,8 +112,9 @@ struct AuroraWelcomeView: View {
 
   /// Fixed-size tiles, four to a row, in reading order.
   private var distributionGrid: some View {
-    let rows = stride(from: 0, to: distributions.count, by: Layout.tilesPerRow).map {
-      Array(distributions.indices[$0..<min($0 + Layout.tilesPerRow, distributions.count)])
+    let count = tileCount
+    let rows = stride(from: 0, to: count, by: Layout.tilesPerRow).map {
+      Array($0..<min($0 + Layout.tilesPerRow, count))
     }
     return Grid(
       alignment: .leading, horizontalSpacing: Layout.tileSpacing,
@@ -116,7 +123,11 @@ struct AuroraWelcomeView: View {
       ForEach(rows, id: \.first) { row in
         GridRow {
           ForEach(row, id: \.self) { index in
-            distributionTile(distributions[index], index: index)
+            if index < distributions.count {
+              distributionTile(distributions[index], index: index)
+            } else {
+              windowsMockTile(index: index)
+            }
           }
         }
       }
@@ -132,10 +143,18 @@ struct AuroraWelcomeView: View {
         case .down: Layout.tilesPerRow
         @unknown default: 0
         }
-      let current = focusedTile ?? distributions.firstIndex(of: selection.distribution) ?? 0
+      let current =
+        focusedTile
+        ?? (windowsMockChosen
+          ? distributions.count : distributions.firstIndex(of: selection.distribution) ?? 0)
       let next = current + step
-      guard step != 0, distributions.indices.contains(next) else { return }
-      selection.selectDistribution(distributions[next])
+      guard step != 0, (0..<count).contains(next) else { return }
+      if next < distributions.count {
+        windowsMockSelected = false
+        selection.selectDistribution(distributions[next])
+      } else {
+        windowsMockSelected = true
+      }
       focusedTile = next
     }
     .accessibilityElement(children: .contain)
@@ -144,9 +163,10 @@ struct AuroraWelcomeView: View {
 
   private func distributionTile(_ distribution: AuroraDistribution, index: Int) -> some View {
     SelectionCard(
-      selected: selection.distribution == distribution,
+      selected: !windowsMockChosen && selection.distribution == distribution,
       label: Self.tileAccessibilityLabel(for: distribution)
     ) {
+      windowsMockSelected = false
       selection.selectDistribution(distribution)
     } content: {
       VStack(spacing: Space.xs) {
@@ -167,6 +187,47 @@ struct AuroraWelcomeView: View {
     }
     .focused($focusedTile, equals: index)
     .chooserFrame("tile-\(index)", to: onLayoutFrame)
+  }
+
+  private var windowsMockChosen: Bool { showsWindowsMock && windowsMockSelected }
+  private var tileCount: Int { distributions.count + (showsWindowsMock ? 1 : 0) }
+
+  private var noticeText: AttributedString {
+    #if DEBUG
+      if windowsMockChosen { return AttributedString(WindowsMockText.chooserNotice) }
+    #endif
+    return Self.notice(for: selection.distribution)
+  }
+
+  /// The Windows demo's tile: the distributions' tile, marked experimental.
+  @ViewBuilder private func windowsMockTile(index: Int) -> some View {
+    #if DEBUG
+      SelectionCard(selected: windowsMockChosen, label: WindowsMockText.tileAccessibilityLabel) {
+        windowsMockSelected = true
+      } content: {
+        VStack(spacing: Space.xs) {
+          Text("W")
+            .font(.system(.title3, design: .rounded).weight(.semibold))
+            .foregroundStyle(.secondary)
+            .frame(width: Layout.monogramSize, height: Layout.monogramSize)
+            .background(
+              InstallerTheme.track,
+              in: RoundedRectangle(cornerRadius: InstallerTheme.controlRadius)
+            )
+            .accessibilityHidden(true)
+            .padding(.bottom, Space.xxs)
+          Text("Windows").font(InstallerTheme.label).lineLimit(1).fixedSize()
+          Label(WindowsMockText.tileSubtitle, systemImage: "flask.fill")
+            .font(InstallerTheme.caption).foregroundStyle(.secondary)
+            .labelStyle(CautionLabelStyle())
+            .lineLimit(1).fixedSize()
+        }
+        .padding(.horizontal, Space.s)
+        .frame(width: Layout.tileWidth, height: Layout.tileHeight)
+      }
+      .focused($focusedTile, equals: index)
+      .chooserFrame("tile-\(index)", to: onLayoutFrame)
+    #endif
   }
 
   /// VoiceOver reads the installation's full name, not the tile's short one.
