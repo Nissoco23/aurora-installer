@@ -39,6 +39,10 @@ struct InstallerMasthead: View {
   /// The plan on screen is a Reset or boot loader update, which names its
   /// channel whichever it is.
   var existingInstallation = false
+  /// A title for a page that installs no distribution, such as a demo.
+  var title: String? = nil
+  /// Shown beside `title` where the channel would be.
+  var titleNote: String? = nil
   private static let markSpacing: CGFloat = 10
   /// A text style, so the title follows the system's type sizes: 17 points
   /// at the default size.
@@ -77,11 +81,12 @@ struct InstallerMasthead: View {
         AuroraMark().frame(width: Self.markSize, height: Self.markSize)
           .accessibilityHidden(true)
         HStack(alignment: .firstTextBaseline, spacing: Self.channelSpacing) {
-          Text(distribution?.title ?? "Aurora")
+          Text(title ?? distribution?.title ?? "Aurora")
             .font(Self.titleFont.weight(.semibold))
             .lineLimit(1)
-          if let label = PlainLanguage.mastheadChannelLabel(
-            channel, existingInstallation: existingInstallation)
+          if let label = titleNote
+            ?? PlainLanguage.mastheadChannelLabel(
+              channel, existingInstallation: existingInstallation)
           {
             // The title's size in the secondary colour, on its baseline. A long
             // title truncates before the channel name does.

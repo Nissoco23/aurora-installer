@@ -116,6 +116,8 @@ struct DiskBar: View {
   /// While set, the divider is drawn but drags are ignored (a re-plan is in
   /// flight). Keeping the handle on screen avoids it flashing off and on.
   var isFrozen = false
+  /// The name on the installation's segment.
+  var auroraLabel = "Aurora"
 
   var body: some View {
     GeometryReader { geometry in
@@ -148,7 +150,7 @@ struct DiskBar: View {
               foreground: InstallerTheme.secondaryText)
           }
           segment(
-            name: "Aurora", bytes: auroraBytes, width: auroraWidth,
+            name: auroraLabel, bytes: auroraBytes, width: auroraWidth,
             background: InstallerTheme.accent, foreground: InstallerTheme.accentText)
         }
         .clipShape(RoundedRectangle(cornerRadius: InstallerTheme.cardRadius))
@@ -189,7 +191,7 @@ struct DiskBar: View {
     .accessibilityElement(children: .combine)
     .accessibilityLabel("Disk space")
     .accessibilityValue(
-      "macOS \(PlainLanguage.bytes(macOSBytes)), Aurora \(PlainLanguage.bytes(auroraBytes)), free \(PlainLanguage.bytes(unallocatedBytes))"
+      "macOS \(PlainLanguage.bytes(macOSBytes)), \(auroraLabel) \(PlainLanguage.bytes(auroraBytes)), free \(PlainLanguage.bytes(unallocatedBytes))"
         + (otherAllocatedBytes > 0
           ? ", other storage \(PlainLanguage.bytes(otherAllocatedBytes))" : "")
         + (macOSSpaceCaution.map { ". " + $0 } ?? "")
