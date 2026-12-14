@@ -24,6 +24,7 @@ struct OnePageInstallerView: View {
   /// names the channel the next preparation will actually fetch; `nil` when
   /// the bundle has no release descriptor to fetch from.
   let selection: AuroraInstallationSelection
+  private let windowsImage = WindowsImageChoice.shared
   let startAtPlan: Bool
   let channel: ReleaseChannel?
   let onChannelAvailability: (Bool) -> Void
@@ -362,6 +363,8 @@ struct OnePageInstallerView: View {
           enabled: !session.isBusy && !session.isEditingSize,
           onChange: { session.setEncryptLinuxDisk($0) }
         )
+      } else if let contract = windowsImage.contract {
+        WindowsImagePanel(choice: windowsImage, contract: contract, enabled: !session.isBusy)
       } else if selection.distribution.supportsDesktop {
         CautionCallout(text: "The Aurora disk won’t be encrypted.")
       }
@@ -390,6 +393,8 @@ struct OnePageInstallerView: View {
           enabled: false,
           onChange: { _ in }
         )
+      } else if let contract = windowsImage.contract {
+        WindowsImagePanel(choice: windowsImage, contract: contract, enabled: false)
       } else if selection.distribution.supportsDesktop {
         CautionCallout(text: "The Aurora disk won’t be encrypted.")
       }
@@ -513,7 +518,7 @@ struct OnePageInstallerView: View {
       .auroraPrimaryButton()
       .disabled(
         !acknowledged || session.isBusy || session.isEditingSize || session.planNeedsCheck
-          || session.prefetchState != .verified
+          || session.prefetchState != .verified || !windowsImage.isSatisfied
       )
       .keyboardShortcut(.defaultAction)
 

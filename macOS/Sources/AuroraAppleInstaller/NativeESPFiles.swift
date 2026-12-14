@@ -26,6 +26,8 @@
     let windowMilliseconds: UInt32
     let firmware: String
     let usesLegacyStage1: Bool
+    /// Set when this release installs Windows.
+    var windows: WindowsSetupContract? = nil
 
     /// The ESP file the Stage 1 this plan installs chainloads.
     var stage2Path: String { AuraStage1Format.stage2Path(executeWindow: executeWindow) }
@@ -110,7 +112,8 @@
         archive: archive, entries: entries, icon: icon, stage1: bytes, stage1MachO: machO,
         executeWindow: boot.executeWindow, expandedStage1Bytes: boot.expandedStage1Bytes,
         secureStage1MachO: secureMachO, windowMilliseconds: boot.windowMilliseconds,
-        firmware: firmware, usesLegacyStage1: legacy)
+        firmware: firmware, usesLegacyStage1: legacy,
+        windows: try WindowsSetupContract(metadata: metadata))
     }
 
     static func safeFATPath(_ path: String) -> Bool {
@@ -373,12 +376,23 @@
         if try file.containsEvidence(receiptName) {
           identity = try JSONDecoder().decode(
             NativeStubFileIdentity.self, from: file.readEvidence(receiptName))
-          guard identity.bytes == entry.member.sizeBytes,
-            try espStore.identity(entry.path, maximum: entry.member.sizeBytes) == identity
+          guard identity.bytes >= entry.member.sizeBytes,
+            identity.bytes <= entry.member.sizeBytes + 256,
+            try espStore.identity(entry.path, maximum: identity.bytes) == identity
           else { throw NativeHandoffValidationError.changedContent }
         } else {
-          identity = try await espStore.member(
-            entry.member, archive: plan.archive, at: entry.path)
+          if plan.windows != nil,
+            [AuraStage1Format.standardStage2Path, AuraStage1Format.confinedStage2Path].contains(
+              entry.path)
+          {
+            let bytes = try await plan.archive.read(entry.member, maximumBytes: 64 << 20)
+            identity = try await espStore.data(
+              WindowsSetupContract.startupContent(
+                bytes, at: entry.path, espUUID: esp.uuid, contract: plan.windows), at: entry.path)
+          } else {
+            identity = try await espStore.member(
+              entry.member, archive: plan.archive, at: entry.path)
+          }
           try file.publishEvidence(encode(identity), identifier: receiptName)
         }
         entries.append(Entry(member: entry.member.name, path: entry.path, identity: identity))

@@ -37,6 +37,7 @@ public struct AuroraDistribution: RawRepresentable, Hashable, Codable, Identifia
   public static let arch = Self(id: "arch")
   public static let nixos = Self(id: "nixos")
   public static let omarchy = Self(id: "omarchy")
+  public static let windows = Self(id: "windows")
   public static let debian = Self(id: "debian")
 
   /// Every registered distribution, hidden ones included, in chooser order.
@@ -52,6 +53,7 @@ public struct AuroraDistribution: RawRepresentable, Hashable, Codable, Identifia
   public var shortTitle: String { descriptor?.shortTitle ?? rawValue }
   public var tileSubtitle: String? { descriptor?.tileSubtitle }
   public var supportsDesktop: Bool { descriptor?.supportsDesktop ?? false }
+  public var needsMicrosoftImage: Bool { descriptor?.needsMicrosoftImage ?? false }
   /// The desktops this distribution offers, in the order the chooser shows
   /// them.
   public var availableDesktops: [AuroraDesktop] { descriptor?.desktops.map(\.desktop) ?? [] }
@@ -96,6 +98,7 @@ public struct AuroraDesktop: RawRepresentable, Hashable, Codable, Identifiable, 
   public static let gnome = Self(id: "gnome")
   public static let minimal = Self(id: "minimal")
   public static let hyprland = Self(id: "hyprland")
+  public static let windows = Self(id: "desktop")
 
   public static var allCases: [Self] { DistributionRegistry.desktops.map(\.desktop) }
 

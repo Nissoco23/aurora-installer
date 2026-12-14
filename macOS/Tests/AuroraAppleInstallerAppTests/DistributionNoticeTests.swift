@@ -79,7 +79,7 @@
       // which the tile's accessibility label, the notice and the masthead use.
       XCTAssertEqual(
         AuroraDistribution.installable.filter { $0 != .omarchy }.map(\.shortTitle),
-        ["Fedora Remix", "Arch Linux ARM", "NixOS", "Debian"])
+        ["Fedora Remix", "Arch Linux ARM", "NixOS", "Debian", "Windows 11"])
       XCTAssertEqual(AuroraDistribution.omarchy.shortTitle, "Omarchy")
       for distribution in AuroraDistribution.allCases {
         XCTAssertFalse(distribution.shortTitle.contains("Aurora"), distribution.rawValue)

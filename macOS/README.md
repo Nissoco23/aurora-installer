@@ -60,4 +60,6 @@ Catalogs bind the selected profile and exact artifact hashes. Firmware and calib
 
 See [DMG release builds](docs/native-dmg-release.md) and [local payload testing](docs/private-local-payload-install.md). Current downloads and hardware qualification belong in the distribution repository.
 
+Windows 11 is in Developer mode only and has no published release yet. See [Windows](docs/windows.md).
+
 Omarchy Aurora offers Hyprland only and reuses the signed ALARM Btrfs/GRUB/first-boot contract. "Aurora, based on Debian testing" follows Debian testing (Debian's marks may not be part of a product name) and has its own `debian-btrfs-v1` layout (see [release inputs](Release/README.md)). Every distribution lists KDE Plasma, GNOME, then minimal. Aurora Fedora Remix preselects GNOME; the others preselect KDE Plasma.

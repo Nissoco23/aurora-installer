@@ -66,6 +66,14 @@
           + "not provided or endorsed by the Omarchy project.",
         legacyTitles: ["Omarchy"], layouts: ["alarm-btrfs-v1": "btrfs"],
         availability: omarchyAvailability),
+      Expected(
+        id: "windows", title: "Windows 11", shortTitle: "Windows 11",
+        tileSubtitle: "Experimental", desktops: ["desktop"], defaultDesktop: "desktop",
+        notice:
+          "Windows is a trademark of the Microsoft group of companies. Aurora Installer is not "
+          + "provided or endorsed by Microsoft. You download Windows from Microsoft and need your "
+          + "own license.",
+        legacyTitles: [], layouts: ["windows-setup-v1": "ntfs"], availability: .developerOnly),
     ]
 
     func testEveryDescriptorKeepsTheValuesTheSwitchesHeld() {
@@ -85,7 +93,8 @@
           expected.layouts, id)
         XCTAssertEqual(descriptor.availability, expected.availability, id)
         XCTAssertEqual(descriptor.profileIDs, expected.desktops.map { id + "-" + $0 }, id)
-        XCTAssertTrue(descriptor.supportsDesktop, id)
+        XCTAssertEqual(descriptor.supportsDesktop, id != "windows", id)
+        XCTAssertEqual(descriptor.needsMicrosoftImage, id == "windows", id)
         XCTAssertEqual(descriptor.capabilities.contains(.requiresPortableGRUB), id == "nixos", id)
         // The id type's lookups give the same values.
         XCTAssertEqual(descriptor.distribution.title, expected.title)
@@ -98,17 +107,19 @@
 
     func testDesktopsKeepTheirTitlesBlurbsAndPreviews() {
       let desktops = DistributionRegistry.desktops
-      XCTAssertEqual(desktops.map(\.desktop.rawValue), ["kde", "gnome", "minimal", "hyprland"])
-      XCTAssertEqual(desktops.map(\.title), ["KDE Plasma", "GNOME", "Minimal (shell)", "Hyprland"])
+      XCTAssertEqual(
+        desktops.map(\.desktop.rawValue), ["kde", "gnome", "minimal", "hyprland", "desktop"])
+      XCTAssertEqual(
+        desktops.map(\.title), ["KDE Plasma", "GNOME", "Minimal (shell)", "Hyprland", "Windows"])
       XCTAssertEqual(
         desktops.map { Array($0.blurb.utf8) },
         [
           "Familiar and customizable", "Clean and focused", "Lightweight shell",
-          "Omarchy\u{2019}s tiling desktop",
+          "Omarchy\u{2019}s tiling desktop", "Windows 11 on Arm",
         ].map { Array($0.utf8) })
-      XCTAssertEqual(desktops.map(\.screenshot), ["KDE-Desktop", "GNOME-Desktop", nil, nil])
-      XCTAssertEqual(desktops.map(\.illustration), [.panel, .topBar, .shell, .tiling])
-      XCTAssertEqual(AuroraDesktop.allCases, [.kde, .gnome, .minimal, .hyprland])
+      XCTAssertEqual(desktops.map(\.screenshot), ["KDE-Desktop", "GNOME-Desktop", nil, nil, nil])
+      XCTAssertEqual(desktops.map(\.illustration), [.panel, .topBar, .shell, .tiling, .panel])
+      XCTAssertEqual(AuroraDesktop.allCases, [.kde, .gnome, .minimal, .hyprland, .windows])
       for desktop in desktops {
         XCTAssertEqual(desktop.desktop.title, desktop.title)
       }
@@ -123,11 +134,11 @@
     func testPersistedIdsAndProfileIdsAreUnchanged() throws {
       XCTAssertEqual(
         AuroraDistribution.allCases.map(\.rawValue),
-        ["fedora", "arch", "nixos", "debian", "omarchy"])
+        ["fedora", "arch", "nixos", "debian", "omarchy", "windows"])
       let optedIn = Self.omarchyAvailability == .everyone
       XCTAssertEqual(
         AuroraDistribution.installable,
-        [.fedora, .arch, .nixos, .debian] + (optedIn ? [.omarchy] : []))
+        [.fedora, .arch, .nixos, .debian] + (optedIn ? [.omarchy] : []) + [.windows])
       let encoder = JSONEncoder()
       encoder.outputFormatting = .sortedKeys
       let selection = AuroraInstallationSelection(distribution: .fedora, desktop: .gnome)
@@ -161,6 +172,7 @@
       let titles: Set<String> = [
         "Aurora Fedora Remix", "Aurora Alarm", "Aurora NixOS", "Omarchy Aurora",
         "Aurora, based on Debian testing", "Fedora Aurora Remix", "Aurora ALARM", "Omarchy",
+        "Windows 11",
       ]
       XCTAssertEqual(NativeKnownInstallations.recognizedTitles, titles)
       // InstallConfESPLocator adds "EFI - OMARC" itself; "Omarchy" maps to it.
@@ -181,8 +193,10 @@
         "alarm-btrfs-v1": ("arch", "btrfs"), "nixos-ext4-v1": ("nixos", "ext4"),
         "nixos-btrfs-v1": ("nixos", "btrfs"), "debian-btrfs-v1": ("debian", "btrfs"),
       ]
+      XCTAssertEqual(
+        DistributionRegistry.payloadLayout("windows-setup-v1")?.profileIDs, ["windows-desktop"])
       let kinds = Set(DistributionRegistry.all.flatMap { $0.payloadLayouts.map(\.kind) })
-      XCTAssertEqual(kinds, Set(table.keys))
+      XCTAssertEqual(kinds, Set(table.keys).union(["windows-setup-v1"]))
       for (kind, contract) in table {
         let derived = DistributionRegistry.payloadLayout(kind)
         XCTAssertEqual(derived?.filesystem, contract.1, kind)
@@ -210,6 +224,7 @@
         Dictionary(uniqueKeysWithValues: DistributionRegistry.all.map { ($0.id, $0.logo) }),
         [
           "fedora": "fedora", "arch": "arch", "nixos": "nixos", "omarchy": "omarchy",
+          "windows": nil,
           "debian": "debian",
         ])
     }

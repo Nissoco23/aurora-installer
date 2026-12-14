@@ -22,7 +22,8 @@
       handoffDirectory: URL,
       machineOwnerAuthorization: MachineOwnerAuthorization,
       journalProgress: (@Sendable (Data) -> Void)? = nil,
-      jobContext: InstallerJobExecutionContext? = nil
+      jobContext: InstallerJobExecutionContext? = nil,
+      windowsSetup: WindowsSetupSelection? = nil
     ) async throws -> InstallerExecutionProgress {
       try await execute(
         prepared,
@@ -32,7 +33,8 @@
         machineOwnerAuthorization: machineOwnerAuthorization,
         operation: .install,
         journalProgress: journalProgress,
-        jobContext: jobContext
+        jobContext: jobContext,
+        windowsSetup: windowsSetup
       )
     }
 
@@ -43,7 +45,8 @@
       handoffDirectory: URL,
       machineOwnerAuthorization: MachineOwnerAuthorization,
       journalProgress: (@Sendable (Data) -> Void)? = nil,
-      jobContext: InstallerJobExecutionContext? = nil
+      jobContext: InstallerJobExecutionContext? = nil,
+      windowsSetup: WindowsSetupSelection? = nil
     ) async throws -> InstallerExecutionProgress {
       try await execute(
         prepared,
@@ -53,7 +56,8 @@
         machineOwnerAuthorization: machineOwnerAuthorization,
         operation: .retryRecoveryAuthorization,
         journalProgress: journalProgress,
-        jobContext: jobContext
+        jobContext: jobContext,
+        windowsSetup: windowsSetup
       )
     }
 
@@ -89,7 +93,8 @@
       machineOwnerAuthorization: MachineOwnerAuthorization,
       operation: EngineHandoffOperation,
       journalProgress: (@Sendable (Data) -> Void)?,
-      jobContext: InstallerJobExecutionContext?
+      jobContext: InstallerJobExecutionContext?,
+      windowsSetup: WindowsSetupSelection? = nil
     ) async throws -> InstallerExecutionProgress {
       let submitter = try AuthenticatedEngineXPCSubmitter(
         machServiceName: configuration.helperMachServiceName,
@@ -116,7 +121,8 @@
         recoveryTemplate: recoveryTemplate,
         stubOverride: prepared.stubOverride,
         developerInstallMode: prepared.developerInstallMode,
-        developerStubName: prepared.developerStubName
+        developerStubName: prepared.developerStubName,
+        windowsSetup: windowsSetup
       )
       return try await execute(
         prepared,
