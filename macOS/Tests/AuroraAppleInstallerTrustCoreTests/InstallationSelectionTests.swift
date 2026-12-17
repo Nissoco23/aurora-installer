@@ -25,7 +25,7 @@ final class InstallationSelectionTests: XCTestCase {
 
   func testEveryDistributionListsKDEThenGNOMEThenMinimal() {
     for distribution in AuroraDistribution.allCases
-    where ![.omarchy, .windows].contains(distribution) {
+    where ![.omarchy, .ubuntu, .windows].contains(distribution) {
       XCTAssertEqual(
         distribution.availableDesktops, [.kde, .gnome, .minimal], distribution.rawValue)
       XCTAssertTrue(distribution.availableDesktops.contains(distribution.defaultDesktop))
@@ -34,7 +34,7 @@ final class InstallationSelectionTests: XCTestCase {
 
   func testEachLinuxDesktopHasItsOwnProfile() {
     let optedIn = ProcessInfo.processInfo.environment["AURORA_ENABLE_OMARCHY"] == "1"
-    let distributions: [AuroraDistribution] = [.fedora, .arch, .nixos, .debian]
+    let distributions: [AuroraDistribution] = [.fedora, .arch, .nixos, .debian, .ubuntu]
     XCTAssertEqual(
       AuroraDistribution.installable,
       distributions + (optedIn ? [.omarchy] : []) + [.windows])
@@ -42,7 +42,8 @@ final class InstallationSelectionTests: XCTestCase {
       "fedora-kde", "fedora-gnome", "fedora-minimal",
       "arch-kde", "arch-gnome", "arch-minimal",
       "nixos-kde", "nixos-gnome", "nixos-minimal",
-      "debian-kde", "debian-gnome", "debian-minimal", "windows-desktop",
+      "debian-kde", "debian-gnome", "debian-minimal",
+      "ubuntu-gnome", "ubuntu-minimal", "windows-desktop",
     ]
     if optedIn { expected.insert("omarchy-hyprland") }
     XCTAssertEqual(AuroraInstallationSelection.allProfileIDs, expected)
@@ -63,6 +64,26 @@ final class InstallationSelectionTests: XCTestCase {
     XCTAssertThrowsError(try invalid.requireMatchingProfile(invalid.profileID))
     let data = try JSONEncoder().encode(invalid)
     XCTAssertThrowsError(try JSONDecoder().decode(AuroraInstallationSelection.self, from: data))
+  }
+
+  func testUbuntuOffersGNOMEAndMinimal() throws {
+    XCTAssertEqual(AuroraDistribution.ubuntu.availableDesktops, [.gnome, .minimal])
+    XCTAssertEqual(AuroraDistribution.ubuntu.defaultDesktop, .gnome)
+    for desktop in AuroraDistribution.ubuntu.availableDesktops {
+      let selection = AuroraInstallationSelection(distribution: .ubuntu, desktop: desktop)
+      XCTAssertEqual(selection.profileID, "ubuntu-" + desktop.rawValue)
+      try selection.requireMatchingProfile(selection.profileID)
+      XCTAssertThrowsError(try selection.requireMatchingProfile("debian-" + desktop.rawValue))
+    }
+    var selection = AuroraInstallationSelection(distribution: .debian, desktop: .kde)
+    selection.selectDistribution(.ubuntu)
+    XCTAssertEqual(selection.profileID, "ubuntu-gnome")
+    for unsupported in [AuroraDesktop.kde, .hyprland] {
+      let invalid = AuroraInstallationSelection(distribution: .ubuntu, desktop: unsupported)
+      XCTAssertThrowsError(try invalid.requireMatchingProfile(invalid.profileID))
+      let data = try JSONEncoder().encode(invalid)
+      XCTAssertThrowsError(try JSONDecoder().decode(AuroraInstallationSelection.self, from: data))
+    }
   }
 
   func testOmarchyOffersOnlyHyprlandAndSwitchingKeepsAValidSelection() throws {

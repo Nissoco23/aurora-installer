@@ -11,7 +11,6 @@
       let id: String
       let title: String
       let shortTitle: String
-      let tileSubtitle: String?
       let desktops: [String]
       let defaultDesktop: String
       let notice: String
@@ -27,7 +26,7 @@
 
     private static let expected = [
       Expected(
-        id: "fedora", title: "Aurora Fedora Remix", shortTitle: "Fedora Remix", tileSubtitle: nil,
+        id: "fedora", title: "Aurora Fedora Remix", shortTitle: "Fedora Remix",
         desktops: ["kde", "gnome", "minimal"], defaultDesktop: "gnome",
         notice:
           "Aurora Fedora Remix contains modified Fedora® software and is not provided or "
@@ -37,7 +36,7 @@
         legacyTitles: ["Fedora Aurora Remix"], layouts: ["fedora-btrfs-v1": "btrfs"],
         availability: .everyone),
       Expected(
-        id: "arch", title: "Aurora Alarm", shortTitle: "Arch Linux ARM", tileSubtitle: nil,
+        id: "arch", title: "Aurora Alarm", shortTitle: "Arch Linux ARM",
         desktops: ["kde", "gnome", "minimal"], defaultDesktop: "kde",
         notice:
           "Aurora Alarm is based on Arch Linux ARM and is not provided or endorsed by the "
@@ -45,21 +44,28 @@
         legacyTitles: ["Aurora ALARM"],
         layouts: ["alarm-ext4-v1": "ext4", "alarm-btrfs-v1": "btrfs"], availability: .everyone),
       Expected(
-        id: "nixos", title: "Aurora NixOS", shortTitle: "NixOS", tileSubtitle: nil,
+        id: "nixos", title: "Aurora NixOS", shortTitle: "NixOS",
         desktops: ["kde", "gnome", "minimal"], defaultDesktop: "kde",
         notice:
           "Aurora NixOS is based on NixOS and is not provided or endorsed by the NixOS project.",
         legacyTitles: [], layouts: ["nixos-ext4-v1": "ext4", "nixos-btrfs-v1": "btrfs"],
         availability: .everyone),
       Expected(
-        id: "debian", title: "Aurora, based on Debian testing", shortTitle: "Debian",
-        tileSubtitle: "Testing", desktops: ["kde", "gnome", "minimal"], defaultDesktop: "kde",
+        id: "debian", title: "Aurora, based on Debian testing", shortTitle: "Debian Testing",
+        desktops: ["kde", "gnome", "minimal"], defaultDesktop: "kde",
         notice:
           "Aurora, based on Debian testing, is not provided or endorsed by the Debian project. "
           + "Debian is a registered trademark owned by Software in the Public Interest, Inc.",
         legacyTitles: [], layouts: ["debian-btrfs-v1": "btrfs"], availability: .everyone),
       Expected(
-        id: "omarchy", title: "Omarchy Aurora", shortTitle: "Omarchy", tileSubtitle: nil,
+        id: "ubuntu", title: "Aurora, based on Ubuntu 26.04", shortTitle: "Ubuntu 26.04",
+        desktops: ["gnome", "minimal"], defaultDesktop: "gnome",
+        notice:
+          "Aurora, based on Ubuntu 26.04, is not provided or endorsed by Canonical. "
+          + "Ubuntu is a registered trademark of Canonical Ltd.",
+        legacyTitles: [], layouts: ["ubuntu-btrfs-v1": "btrfs"], availability: .developerOnly),
+      Expected(
+        id: "omarchy", title: "Omarchy Aurora", shortTitle: "Omarchy",
         desktops: ["hyprland"], defaultDesktop: "hyprland",
         notice:
           "Omarchy Aurora combines Omarchy with Aurora's Arch Linux ARM hardware stack and is "
@@ -68,7 +74,7 @@
         availability: omarchyAvailability),
       Expected(
         id: "windows", title: "Windows 11", shortTitle: "Windows 11",
-        tileSubtitle: "Experimental", desktops: ["desktop"], defaultDesktop: "desktop",
+        desktops: ["desktop"], defaultDesktop: "desktop",
         notice:
           "Windows is a trademark of the Microsoft group of companies. Aurora Installer is not "
           + "provided or endorsed by Microsoft. You download Windows from Microsoft and need your "
@@ -82,7 +88,6 @@
         let id = expected.id
         XCTAssertEqual(Array(descriptor.title.utf8), Array(expected.title.utf8), id)
         XCTAssertEqual(Array(descriptor.shortTitle.utf8), Array(expected.shortTitle.utf8), id)
-        XCTAssertEqual(descriptor.tileSubtitle, expected.tileSubtitle, id)
         XCTAssertEqual(descriptor.desktops.map(\.desktop.rawValue), expected.desktops, id)
         XCTAssertEqual(descriptor.defaultDesktop.rawValue, expected.defaultDesktop, id)
         XCTAssertEqual(Array(descriptor.noticeMarkdown.utf8), Array(expected.notice.utf8), id)
@@ -99,7 +104,6 @@
         // The id type's lookups give the same values.
         XCTAssertEqual(descriptor.distribution.title, expected.title)
         XCTAssertEqual(descriptor.distribution.shortTitle, expected.shortTitle)
-        XCTAssertEqual(descriptor.distribution.tileSubtitle, expected.tileSubtitle)
         XCTAssertEqual(descriptor.distribution.availableDesktops.map(\.rawValue), expected.desktops)
         XCTAssertEqual(descriptor.distribution.defaultDesktop.rawValue, expected.defaultDesktop)
       }
@@ -134,11 +138,11 @@
     func testPersistedIdsAndProfileIdsAreUnchanged() throws {
       XCTAssertEqual(
         AuroraDistribution.allCases.map(\.rawValue),
-        ["fedora", "arch", "nixos", "debian", "omarchy", "windows"])
+        ["fedora", "arch", "nixos", "debian", "ubuntu", "omarchy", "windows"])
       let optedIn = Self.omarchyAvailability == .everyone
       XCTAssertEqual(
         AuroraDistribution.installable,
-        [.fedora, .arch, .nixos, .debian] + (optedIn ? [.omarchy] : []) + [.windows])
+        [.fedora, .arch, .nixos, .debian, .ubuntu] + (optedIn ? [.omarchy] : []) + [.windows])
       let encoder = JSONEncoder()
       encoder.outputFormatting = .sortedKeys
       let selection = AuroraInstallationSelection(distribution: .fedora, desktop: .gnome)
@@ -171,8 +175,8 @@
     func testRecognizedTitlesAndESPLabelsAreUnchanged() {
       let titles: Set<String> = [
         "Aurora Fedora Remix", "Aurora Alarm", "Aurora NixOS", "Omarchy Aurora",
-        "Aurora, based on Debian testing", "Fedora Aurora Remix", "Aurora ALARM", "Omarchy",
-        "Windows 11",
+        "Aurora, based on Debian testing", "Aurora, based on Ubuntu 26.04",
+        "Fedora Aurora Remix", "Aurora ALARM", "Omarchy", "Windows 11",
       ]
       XCTAssertEqual(NativeKnownInstallations.recognizedTitles, titles)
       // InstallConfESPLocator adds "EFI - OMARC" itself; "Omarchy" maps to it.
@@ -192,6 +196,7 @@
         "fedora-btrfs-v1": ("fedora", "btrfs"), "alarm-ext4-v1": ("arch", "ext4"),
         "alarm-btrfs-v1": ("arch", "btrfs"), "nixos-ext4-v1": ("nixos", "ext4"),
         "nixos-btrfs-v1": ("nixos", "btrfs"), "debian-btrfs-v1": ("debian", "btrfs"),
+        "ubuntu-btrfs-v1": ("ubuntu", "btrfs"),
       ]
       XCTAssertEqual(
         DistributionRegistry.payloadLayout("windows-setup-v1")?.profileIDs, ["windows-desktop"])
@@ -200,10 +205,11 @@
       for (kind, contract) in table {
         let derived = DistributionRegistry.payloadLayout(kind)
         XCTAssertEqual(derived?.filesystem, contract.1, kind)
+        let desktops = contract.0 == "ubuntu" ? ["gnome", "minimal"] : ["kde", "gnome", "minimal"]
         XCTAssertEqual(
           derived?.profileIDs,
           Set(
-            ["kde", "gnome", "minimal"].map { contract.0 + "-" + $0 }
+            desktops.map { contract.0 + "-" + $0 }
               + (kind == "alarm-btrfs-v1" ? ["omarchy-hyprland"] : [])), kind)
       }
       XCTAssertNil(DistributionRegistry.payloadLayout("steamos-ab-v1"))
@@ -224,8 +230,7 @@
         Dictionary(uniqueKeysWithValues: DistributionRegistry.all.map { ($0.id, $0.logo) }),
         [
           "fedora": "fedora", "arch": "arch", "nixos": "nixos", "omarchy": "omarchy",
-          "windows": nil,
-          "debian": "debian",
+          "debian": "debian", "ubuntu": nil, "windows": nil,
         ])
     }
 
@@ -239,7 +244,7 @@
           Set(distribution.desktops.map(\.desktop)).count, distribution.desktops.count, id)
         XCTAssertTrue(distribution.noticeMarkdown.contains("not provided"), id)
         XCTAssertFalse(distribution.title.isEmpty, id)
-        XCTAssertLessThanOrEqual(distribution.tileSubtitle?.count ?? 0, 18, id)
+        XCTAssertFalse(distribution.shortTitle.contains("\n"), id)
         XCTAssertFalse(id.contains("-"), "\(id): profile ids split at the first hyphen")
       }
     }

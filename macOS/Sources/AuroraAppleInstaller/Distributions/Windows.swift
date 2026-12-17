@@ -4,7 +4,7 @@ extension DistributionDescriptor {
   /// drivers. Microsoft's logo is not used.
   public static let windows = DistributionDescriptor(
     distribution: .windows, title: "Windows 11", shortTitle: "Windows 11",
-    tileSubtitle: "Experimental", desktops: [.windows],
+    desktops: [.windows],
     noticeMarkdown:
       "Windows is a trademark of the Microsoft group of companies. Aurora Installer is not "
       + "provided or endorsed by Microsoft. You download Windows from Microsoft and need your "

@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -17,7 +18,7 @@ spec.loader.exec_module(module)
 def delivery_model(profile, run="41"):
     """A model of the published development delivery lineage."""
     repository = {"fedora": "fedora-aurora", "arch": "alarm-aurora", "nixos": "nixos-aurora",
-                  "omarchy": "omarchy-aurora", "debian": "debian-aurora"}[profile.split("-")[0]]
+                  "omarchy": "omarchy-aurora", "debian": "debian-aurora", "ubuntu": "ubuntu-aurora"}[profile.split("-")[0]]
     name = f"{profile}-build-{run}.zip"
     return {"status": "enabled", "installationProfile": profile, "evidenceRevision": f"image-build-{run}",
             "payloadArtifact": {"sourceURL": f"https://github.com/aurora-silicon/{repository}/releases/download/"
@@ -294,6 +295,36 @@ class DistributionReleaseTests(unittest.TestCase):
         with patch.object(module, "ROOT", self.root):
             module.prepare(self.profiles, output, sealed=True)
         self.assertEqual({entry.name for entry in (output / "Profiles").iterdir()}, set(module.PROFILES))
+
+    def test_ubuntu_profiles_are_included_when_present_and_require_both(self):
+        import hashlib, shutil
+        fingerprint = "sha256:" + hashlib.sha256(self.public).hexdigest()
+        for profile in module.UBUNTU_PROFILES:
+            directory = self.profiles / profile
+            directory.mkdir(parents=True)
+            descriptor = {"schema_version": 3, "default_channel": "testing", "trust_root_fingerprint": fingerprint,
+                          "helper_mach_service_name": "invalid.example.installer.helper",
+                          "helper_code_signing_requirement": 'identifier "invalid.example.installer.helper"',
+                          "channels": {channel: {"catalog_url": "https://delivery.invalid/native/Profiles/"
+                                                 + profile + "/channels/" + ("edge-alpha" if channel == "edge" else channel) + "/catalog.signed.json"}
+                                       for channel in ("stable", "rc", "testing", "edge")}}
+            (directory / "release.json").write_text(json.dumps(descriptor))
+            (directory / "trust-root.ed25519.pub").write_bytes(self.public)
+            (directory / "catalog.json").write_text(json.dumps({
+                "schemaVersion": 5, "channel": "testing", "sequence": 1, "models": [delivery_model(profile)]}))
+            self.sign(directory)
+        output = self.root / "output"
+        with patch.object(module, "ROOT", self.root):
+            module.prepare(self.profiles, output, sealed=True)
+        self.assertEqual({entry.name for entry in (output / "Profiles").iterdir()},
+                         set(module.PROFILES) | set(module.DEBIAN_PROFILES) | set(module.UBUNTU_PROFILES))
+        self.assertEqual(module.UBUNTU_PROFILES, ("ubuntu-gnome", "ubuntu-minimal"))
+        shutil.rmtree(output)
+        shutil.rmtree(self.profiles / "ubuntu-minimal")
+        with patch.object(module, "ROOT", self.root):
+            with self.assertRaisesRegex(ValueError, "missing ubuntu-minimal"):
+                module.prepare(self.profiles, output, sealed=True)
+        self.assertFalse(output.exists())
 
     def test_engine_pinning_catalogs_emit_no_release(self):
         directory = self.profiles / "fedora-kde"
@@ -691,11 +722,12 @@ class NativeInstallerDmgWorkflowTagTests(unittest.TestCase):
 
     def test_publish_step_sets_title_and_prerelease_flag_by_tag_kind(self):
         cases = (
-            ("v0.1.0-alpha.28", True, "Aurora Installer 0.1.0 Alpha 28"),
-            ("v0.1.0-rc.2", True, "Aurora Installer 0.1.0 RC 2"),
-            ("v0.1.0", False, "Aurora Installer 0.1.0"),
+            ("0.1.0", "v0.1.0-alpha.28", True, "Aurora Installer 0.1.0 Alpha 28"),
+            ("0.1.0", "v0.1.0-rc.2", True, "Aurora Installer 0.1.0 RC 2"),
+            ("0.1.0", "v0.1.0", False, "Aurora Installer 0.1.0"),
+            ("0.2.0", "v0.2.0-alpha.1", True, "Aurora Installer 0.2.0 Alpha 1"),
         )
-        for release_tag, expect_prerelease, expected_title in cases:
+        for app_version, release_tag, expect_prerelease, expected_title in cases:
             with self.subTest(release_tag=release_tag):
                 workdir = self.root / f"pub-{release_tag}"
                 (workdir / "download").mkdir(parents=True)
@@ -705,7 +737,7 @@ class NativeInstallerDmgWorkflowTagTests(unittest.TestCase):
                 result = self.run_step("Publish the notarized installer release", {
                     "GH_TOKEN": "stub",
                     "PROFILES_REVISION": "b" * 40,
-                    "APP_VERSION": "0.1.0",
+                    "APP_VERSION": app_version,
                     "RELEASE_TAG": release_tag,
                     "GITHUB_SHA": "c" * 40,
                     "GITHUB_SERVER_URL": "https://github.com",
@@ -745,6 +777,204 @@ class NativeInstallerDmgWorkflowTagTests(unittest.TestCase):
                 }, cwd=workdir)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(self.gh_log.exists())
+
+    def test_publish_step_names_omarchy_only_when_the_build_bundled_it(self):
+        for omarchy, mentioned in (("true", True), ("false", False), ("", False)):
+            with self.subTest(omarchy=omarchy):
+                workdir = self.root / f"notes-{omarchy or 'unset'}"
+                (workdir / "download").mkdir(parents=True)
+                (workdir / "download/AuroraInstaller.dmg").write_bytes(b"dmg")
+                result = self.run_step("Publish the notarized installer release", {
+                    "GH_TOKEN": "stub",
+                    "PROFILES_REVISION": "b" * 40,
+                    "APP_VERSION": "0.2.0",
+                    "RELEASE_TAG": "v0.2.0-alpha.3",
+                    "GITHUB_SHA": "c" * 40,
+                    "GITHUB_SERVER_URL": "https://github.com",
+                    "GITHUB_REPOSITORY": "aurora-silicon/aurora-installer",
+                    "GITHUB_RUN_ID": "12345",
+                    "OMARCHY": omarchy,
+                }, cwd=workdir)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                notes = (workdir / "notes.md").read_text()
+                self.assertIn("for twelve distribution profiles", notes)
+                self.assertEqual("and Omarchy" in notes, mentioned)
+
+
+CORE_PROFILES = sorted(f"{distribution}-{desktop}" for distribution in ("fedora", "arch", "nixos", "debian")
+                       for desktop in ("kde", "gnome", "minimal"))
+
+
+def extract_heredoc(script, tag):
+    """The body of the `<<'TAG'` here-document in a step script."""
+    lines = script.splitlines()
+    start = next(index for index, line in enumerate(lines) if line.rstrip().endswith(f"<<'{tag}'"))
+    end = next(index for index in range(start + 1, len(lines)) if lines[index] == tag)
+    return "\n".join(lines[start + 1:end]) + "\n"
+
+
+class NativeInstallerDmgWorkflowOmarchyTests(unittest.TestCase):
+    """The release bundles Omarchy, and builds with it enabled, exactly when
+    the pinned profiles revision publishes omarchy-hyprland."""
+
+    WORKFLOW = NativeInstallerDmgWorkflowTagTests.WORKFLOW
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        # The step installs Homebrew's OpenSSL when it is missing; nothing
+        # here needs it.
+        brew = self.bin / "brew"
+        brew.write_text("#!/bin/sh\nexit 0\n")
+        brew.chmod(0o755)
+        self.workspace = self.root / "workspace"
+        self.source = self.workspace / "delivery/site/installer/Profiles"
+        self.package = self.root / "macOS"
+        (self.package / "Release").mkdir(parents=True)
+        (self.package / "Release/trust-root.ed25519.pub").write_bytes(bytes(32))
+        self.runner_temp = self.root / "runner"
+        self.runner_temp.mkdir()
+        self.github_env = self.root / "github-env"
+        self.github_output = self.root / "github-output"
+
+    def publish(self, profile, *, missing=()):
+        directory = self.source / profile
+        for channel in ("stable", "rc", "edge-alpha"):
+            (directory / "channels" / channel).mkdir(parents=True)
+            (directory / "channels" / channel / "catalog.signed.json").write_text("{}")
+        for name in ("release.json", "trust-root.ed25519.pub", "catalog.json", "catalog.json.sig"):
+            if name not in missing:
+                (directory / name).write_text(f"{profile} {name}")
+
+    def run_script(self, script, env, cwd=None):
+        merged = os.environ.copy()
+        merged.update({"PATH": f"{self.bin}:{merged.get('PATH', '')}", "GITHUB_WORKSPACE": str(self.workspace),
+                       "RUNNER_TEMP": str(self.runner_temp), "GITHUB_ENV": str(self.github_env),
+                       "GITHUB_OUTPUT": str(self.github_output)})
+        merged.update(env)
+        return subprocess.run(["bash", "-c", script], cwd=cwd or self.package, env=merged,
+                              capture_output=True, text=True)
+
+    def load(self, flavour="aurora"):
+        script = extract_workflow_step_run(self.WORKFLOW, "Load the current signed distribution catalogs")
+        return self.run_script(script, {"AURORA_FLAVOUR": flavour, "STABLE_RELEASE_TAG": ""})
+
+    def loaded(self):
+        return sorted(path.name for path in (self.runner_temp / "alpha-catalogs/Profiles").iterdir())
+
+    def test_a_published_omarchy_profile_is_bundled_and_enabled(self):
+        for profile in CORE_PROFILES + ["omarchy-hyprland"]:
+            self.publish(profile)
+        result = self.load()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.loaded(), sorted(CORE_PROFILES + ["omarchy-hyprland"]))
+        omarchy = self.runner_temp / "alpha-catalogs/Profiles/omarchy-hyprland"
+        for name in ("release.json", "trust-root.ed25519.pub", "catalog.json", "catalog.json.sig"):
+            self.assertEqual((omarchy / name).read_text(), f"omarchy-hyprland {name}")
+        for channel in ("stable", "rc", "edge-alpha"):
+            self.assertTrue((omarchy / "channels" / channel / "catalog.signed.json").is_file(), channel)
+        self.assertEqual(self.github_env.read_text(), "AURORA_ENABLE_OMARCHY=1\n")
+        self.assertEqual(self.github_output.read_text(), "omarchy=true\n")
+
+    def test_without_an_omarchy_profile_the_release_is_built_without_omarchy(self):
+        for profile in CORE_PROFILES:
+            self.publish(profile)
+        result = self.load()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.loaded(), CORE_PROFILES)
+        self.assertEqual(self.github_env.read_text(), "AURORA_ENABLE_OMARCHY=0\n")
+        self.assertEqual(self.github_output.read_text(), "omarchy=false\n")
+
+    def test_an_incomplete_omarchy_profile_stops_the_release(self):
+        for missing in ("release.json", "trust-root.ed25519.pub", "catalog.json", "catalog.json.sig"):
+            with self.subTest(missing=missing):
+                shutil.rmtree(self.source, ignore_errors=True)
+                shutil.rmtree(self.runner_temp / "alpha-catalogs", ignore_errors=True)
+                self.github_env.unlink(missing_ok=True)
+                for profile in CORE_PROFILES:
+                    self.publish(profile)
+                self.publish("omarchy-hyprland", missing=(missing,))
+                result = self.load()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(self.github_env.exists())
+
+    def test_the_omarchy_flavour_needs_the_omarchy_profile(self):
+        for profile in CORE_PROFILES:
+            self.publish(profile)
+        result = self.load(flavour="omarchy")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("the Omarchy flavour needs omarchy-hyprland", result.stderr)
+        self.assertFalse(self.github_env.exists())
+        self.publish("omarchy-hyprland")
+        shutil.rmtree(self.runner_temp / "alpha-catalogs")
+        result = self.load(flavour="omarchy")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.github_env.read_text(), "AURORA_ENABLE_OMARCHY=1\n")
+
+    def pair(self, bundled, enabled, *, omarchy_models=None):
+        """Runs the pairing step for a sealed local-payload build (no network)."""
+        supported = ["apple,j700", "apple,j413"]
+        keys = self.workspace / "delivery/keys"
+        keys.mkdir(parents=True, exist_ok=True)
+        for name in ("supported-models.json", "supported-models-58.json"):
+            (keys / name).write_text(json.dumps({"supported": supported}))
+        (keys / "supported-models-65.json").write_text(json.dumps({"supported": ["apple,j274"]}))
+        (self.package / "scripts").mkdir(exist_ok=True)
+        (self.package / "scripts/supported-models.json").write_text(json.dumps({"supported": supported}))
+        profiles = self.runner_temp / "alpha-catalogs/Profiles"
+        shutil.rmtree(profiles, ignore_errors=True)
+        for profile in bundled:
+            models = omarchy_models if profile == "omarchy-hyprland" and omarchy_models else supported
+            (profiles / profile).mkdir(parents=True)
+            (profiles / profile / "catalog.json").write_text(json.dumps({
+                "schemaVersion": 5,
+                "installer": {"minimumVersion": "0.2.0", "latestVersion": "0.2.0",
+                              "downloadURL": "https://github.com/aurora-silicon/aurora-installer/releases/tag/"
+                                             "v0.2.0-alpha.3"},
+                "models": [{"status": "enabled", "deviceIdentifier": model, "installationProfile": profile}
+                           for model in models]}))
+        script = extract_workflow_step_run(self.WORKFLOW, "Require catalogs paired with this execution contract")
+        return self.run_script(script, {"APP_VERSION": "0.2.0", "RELEASE_TAG": "v0.2.0-alpha.3",
+                                        "LOCAL_PAYLOAD_TEST": "true", "AURORA_ENABLE_OMARCHY": enabled})
+
+    def test_pairing_requires_omarchy_exactly_when_it_is_enabled(self):
+        with_omarchy = CORE_PROFILES + ["omarchy-hyprland"]
+        for bundled, enabled, accepted in ((CORE_PROFILES, "0", True), (with_omarchy, "1", True),
+                                           (with_omarchy, "0", False), (CORE_PROFILES, "1", False)):
+            with self.subTest(omarchy="omarchy-hyprland" in bundled, enabled=enabled):
+                result = self.pair(bundled, enabled)
+                self.assertEqual(result.returncode == 0, accepted, result.stderr)
+
+    def test_a_bundled_omarchy_admits_the_same_macs_as_every_profile(self):
+        result = self.pair(CORE_PROFILES + ["omarchy-hyprland"], "1", omarchy_models=["apple,j700"])
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_the_finished_app_carries_omarchy_exactly_when_it_is_enabled(self):
+        package = extract_workflow_step_run(self.WORKFLOW, "Sign, notarize and package the tiny application")
+        check = extract_heredoc(package, "PYPROFILES")
+        with_omarchy = CORE_PROFILES + ["omarchy-hyprland"]
+        for bundled, enabled, accepted in ((CORE_PROFILES, "0", True), (with_omarchy, "1", True),
+                                           (with_omarchy, "0", False), (CORE_PROFILES, "1", False)):
+            with self.subTest(omarchy="omarchy-hyprland" in bundled, enabled=enabled):
+                app = self.root / "app"
+                shutil.rmtree(app, ignore_errors=True)
+                profiles = app / "Release/Profiles"
+                for profile in bundled:
+                    (profiles / profile).mkdir(parents=True)
+                    (profiles / profile / "catalog-floor.json").write_text(
+                        json.dumps({"minimum_sequence": {"testing": 7}}))
+                    (profiles / profile / "release.json").write_text(json.dumps({"default_channel": "testing"}))
+                manifest = self.root / "profile-manifest.json"
+                manifest.write_text(json.dumps({"sealed": False,
+                                                "profiles": {profile: {"sequence": 7} for profile in bundled}}))
+                result = subprocess.run(
+                    ["python3", "-", str(profiles), str(manifest)], input=check, capture_output=True, text=True,
+                    env={**os.environ, "STABLE_RELEASE_TAG": "", "AURORA_LOCAL_PAYLOAD_TEST_BUILD": "0",
+                         "AURORA_ENABLE_OMARCHY": enabled})
+                self.assertEqual(result.returncode == 0, accepted, result.stderr)
 
 
 if __name__ == "__main__":

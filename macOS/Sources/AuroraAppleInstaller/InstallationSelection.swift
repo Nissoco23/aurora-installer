@@ -39,6 +39,7 @@ public struct AuroraDistribution: RawRepresentable, Hashable, Codable, Identifia
   public static let omarchy = Self(id: "omarchy")
   public static let windows = Self(id: "windows")
   public static let debian = Self(id: "debian")
+  public static let ubuntu = Self(id: "ubuntu")
 
   /// Every registered distribution, hidden ones included, in chooser order.
   public static var allCases: [Self] { DistributionRegistry.all.map(\.distribution) }
@@ -51,7 +52,6 @@ public struct AuroraDistribution: RawRepresentable, Hashable, Codable, Identifia
   public var title: String { descriptor?.title ?? rawValue }
   /// The name on the chooser's tile, which names the base distribution.
   public var shortTitle: String { descriptor?.shortTitle ?? rawValue }
-  public var tileSubtitle: String? { descriptor?.tileSubtitle }
   public var supportsDesktop: Bool { descriptor?.supportsDesktop ?? false }
   public var needsMicrosoftImage: Bool { descriptor?.needsMicrosoftImage ?? false }
   /// The desktops this distribution offers, in the order the chooser shows

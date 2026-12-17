@@ -1,6 +1,7 @@
 import AppKit
 import AuroraAppleInstallerTrustCore
 import AuroraInstallerUXCore
+import Darwin
 import SwiftUI
 
 enum ActiveInstallExitAction: Equatable, Sendable {
@@ -124,9 +125,15 @@ final class InstallerApplicationDelegate: NSObject, NSApplicationDelegate, NSWin
   }
 
   private var instanceLease: InstallerAppInstanceLease?
+  /// The running delegate, for the playground's relaunch.
+  static weak var current: InstallerApplicationDelegate?
+
+  /// Lets a new instance of the app start before this one has quit.
+  func releaseInstanceLease() { instanceLease = nil }
 
   func applicationWillFinishLaunching(_ notification: Notification) {
-    #if !DEBUG
+    Self.current = self
+    #if !DEBUG && !AURORA_PLAYGROUND
       if ProcessInfo.processInfo.arguments.contains("--simulate")
         || ProcessInfo.processInfo.arguments.contains(where: {
           $0.hasPrefix("--preview-screen=") || $0.hasPrefix("--render-flow=")
@@ -169,6 +176,7 @@ final class InstallerApplicationDelegate: NSObject, NSApplicationDelegate, NSWin
         $0.hasPrefix("--preview-screen=") || $0.hasPrefix("--render-flow=")
       })
       || Bundle.main.object(forInfoDictionaryKey: "AuroraPreviewOnly") as? Bool == true
+      || Playground.isSimulating
     if !simulated, let directory = InstallerLogFile.defaultDirectory() {
       store.persist(to: InstallerLogFile(directory: directory))
     }
@@ -249,9 +257,6 @@ final class InstallerApplicationDelegate: NSObject, NSApplicationDelegate, NSWin
           window.center()
         }
         self.attachCloseGuard(to: window)
-        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-          window.standardWindowButton(button)?.isHidden = true
-        }
       }
     }
 
@@ -316,7 +321,38 @@ struct AuroraAppleInstallerApp: App {
   /// the URLs already signed into this build; changing it restarts the check so
   /// nothing planned against one channel is installed from the other.
   @State private var liveSession: InstallerSession?
-  @State private var selection = AuroraInstallationSelection()
+  @State private var selection: AuroraInstallationSelection
+
+  init() {
+    let flavour = InstallerFlavour.current
+    let offered = flavour.offered(from: Self.installable(DistributionRegistry.installable))
+    do {
+      let launch = try InstallerLaunchSelection(
+        arguments: Array(CommandLine.arguments.dropFirst()),
+        allowsSelection: InstallerBuildProfile.current.showsReleaseChannels, offered: offered
+      ) { selection in
+        _ = try LiveInstallerEnvironment.releaseConfiguration(for: selection)
+      }
+      let initial =
+        launch.profile ?? flavour.featured(in: offered).map { AuroraInstallationSelection($0) }
+        ?? AuroraInstallationSelection()
+      _selection = State(initialValue: initial)
+      if let channel = launch.channel { ReleaseChannelPreference().select(channel) }
+    } catch {
+      FileHandle.standardError.write(Data("Aurora Installer: \(error)\n".utf8))
+      exit(EX_USAGE)
+    }
+  }
+
+  /// What this launch can install, before the flavour picks its offer. A
+  /// live launch leaves out every target whose verified release the app
+  /// doesn't carry: preparing it could only fail. The simulation reads no
+  /// release.
+  private static func installable(_ list: [DistributionDescriptor]) -> [DistributionDescriptor] {
+    guard !launchIsSimulated else { return list }
+    return list.filter { LiveInstallerEnvironment.releasedTargetIDs.contains($0.targetID) }
+  }
+
   @State private var choosingSystem = true
   @State private var checkedPendingInstallation = false
   @State private var showsRemoval = false
@@ -326,6 +362,8 @@ struct AuroraAppleInstallerApp: App {
   @State private var removalBusy = false
   /// Command-D. Lives for this launch only; see `DeveloperMode`.
   @State private var developerMode = Self.previewsDeveloperMode
+  /// Developer setup's Install task chose to go on to the distributions.
+  @State private var developerChoosesDistribution = false
 
   /// Visual previews can show the Developer mode badge; live launches never
   /// start in Developer mode.
@@ -340,13 +378,17 @@ struct AuroraAppleInstallerApp: App {
   /// Changed to read the profile's default channel again, after Developer
   /// mode is turned off while a developer-only channel was in use.
   @State private var channelCheck = UUID()
-  #if DEBUG
+  #if DEBUG || AURORA_PLAYGROUND
     @State private var simulation = SimulationControls()
   #endif
   @State private var generation = UUID()
 
-  private var isSimulation: Bool {
-    #if DEBUG
+  private var isSimulation: Bool { Self.launchIsSimulated }
+
+  private static var launchIsSimulated: Bool {
+    #if AURORA_PLAYGROUND
+      return Playground.isSimulating
+    #elseif DEBUG
       return ProcessInfo.processInfo.arguments.contains("--simulate")
         || Bundle.main.object(forInfoDictionaryKey: "AuroraPreviewOnly") as? Bool == true
     #else
@@ -371,18 +413,68 @@ struct AuroraAppleInstallerApp: App {
     #endif
   }
 
+  /// Developer mode's own first screen, until its Install task goes on to
+  /// the chooser.
+  private var showsDeveloperSetup: Bool {
+    developerMode && InstallerFlavour.current.allowsDeveloperMode && !developerChoosesDistribution
+  }
+
+  /// What Developer setup can do in this run, driven by the active or
+  /// simulated Mac's board policy.
+  private var developerBackend: any DeveloperSetupBackend {
+    let device = MacHeaderDisplay.inspect(isSimulation: isSimulation)
+    return isSimulation
+      ? SimulatedDeveloperSetup(
+        deviceIdentifier: device.deviceIdentifier ?? MacHeaderDisplay.simulationDeviceIdentifier)
+      : LiveDeveloperSetup(deviceIdentifier: device.deviceIdentifier)
+  }
+
+  /// The removal sheet, from Developer setup's tools, when the Installation
+  /// menu's Erase Linux… could open it too.
+  private var developerErase: (() -> Void)? {
+    guard !removalNeedsReview, !showsRemoval, liveSession?.canChangeChannel == true else {
+      return nil
+    }
+    return {
+      removalTarget = nil
+      showsRemoval = true
+    }
+  }
+
   @ViewBuilder
   private var selectedInstallerContent: some View {
-    if choosingSystem {
-      #if DEBUG
-        let selectedChannel = isSimulation ? simulation.channel : channel
-      #else
-        let selectedChannel = channel
-      #endif
+    #if DEBUG || AURORA_PLAYGROUND
+      let selectedChannel = isSimulation ? simulation.channel : channel
+    #else
+      let selectedChannel = channel
+    #endif
+    if choosingSystem, showsDeveloperSetup {
+      DeveloperSetupView(
+        device: .inspect(isSimulation: isSimulation), channel: selectedChannel,
+        backend: developerBackend,
+        onContinue: { request in
+          stubOverride = DeveloperMode.shared.stubOverride
+          if request.mode.choosesDistribution && InstallerFlavour.current.allowsDistributionPicker {
+            developerChoosesDistribution = true
+          } else {
+            selection = InstallerFlavour.current.clampSelection(selection)
+            choosingSystem = false
+            generation = UUID()
+          }
+        },
+        onReplaceStage1: {
+          // Jump to the installer plan/existing-installations view so the
+          // developer can update or replace an existing stub's Aura Stage 1.
+          selection = InstallerFlavour.current.clampSelection(selection)
+          choosingSystem = false
+          generation = UUID()
+        }, onErase: developerErase)
+    } else if choosingSystem {
       AuroraWelcomeView(
         selection: $selection, device: .inspect(isSimulation: isSimulation),
         channel: selectedChannel,
-        distributions: DeveloperMode.distributions(isOn: developerMode)
+        distributions: InstallerFlavour.current.offered(
+          from: Self.installable(DeveloperMode.distributions(isOn: developerMode)))
       ) {
         choosingSystem = false
         generation = UUID()
@@ -394,7 +486,7 @@ struct AuroraAppleInstallerApp: App {
 
   @ViewBuilder
   private var flowContent: some View {
-    #if DEBUG
+    #if DEBUG || AURORA_PLAYGROUND
       if isSimulation {
         SimulationDashboard(
           controls: simulation, selection: selection, onSessionAvailable: { liveSession = $0 },
@@ -474,7 +566,7 @@ struct AuroraAppleInstallerApp: App {
         checkedPendingInstallation = true
         do {
           if let hint = try LiveInstallerEnvironment.pendingJobStore().load() {
-            selection = hint.ticket.selection
+            selection = InstallerFlavour.current.clampSelection(hint.ticket.selection)
             choosingSystem = false
           }
         } catch {
@@ -510,6 +602,7 @@ struct AuroraAppleInstallerApp: App {
           eraseTarget: removalTarget)
       }
       .preferredColorScheme(previewColorScheme)
+      .playgroundBadge()
       .installerWindowStyle()
     }
     .defaultSize(width: 840, height: 680)
@@ -520,14 +613,8 @@ struct AuroraAppleInstallerApp: App {
         InstallerLogMenuItem()
         Divider()
       }
-      CommandGroup(replacing: .appInfo) {
-        Button("About Aurora Installer") {
-          NSApplication.shared.orderFrontStandardAboutPanel(options: [
-            .credits: TrademarkNotice.credits
-          ])
-        }
-      }
-      #if DEBUG
+      InstallerAboutCommands()
+      #if DEBUG || AURORA_PLAYGROUND
         if isSimulation {
           CommandMenu("Simulation") {
             Picker("Hold Screen", selection: $simulation.heldScreen) {
@@ -548,7 +635,11 @@ struct AuroraAppleInstallerApp: App {
               }
             }.disabled(!simulation.canChangeChannel)
             Toggle("Slow Playback", isOn: $simulation.slow)
-            Toggle("Dark Appearance", isOn: $simulation.dark)
+            Picker("Appearance", selection: $simulation.appearance) {
+              ForEach(SimulationControls.AppearanceOverride.allCases) { item in
+                Text(item.rawValue).tag(item)
+              }
+            }
             Divider()
             Button("Preview Recovery Handoff…") { simulation.previewsRecoveryHandoff = true }
             Picker("Removal Scenario", selection: $simulation.removalScenario) {
@@ -569,9 +660,13 @@ struct AuroraAppleInstallerApp: App {
         }
       #endif
       CommandMenu("Installation") {
-        Button("Choose a System") {
+        Button(
+          InstallerFlavour.current.allowsDistributionPicker
+            ? "Choose a System" : "Back to Welcome"
+        ) {
           liveSession?.cancelPrefetchOnQuit()
           liveSession = nil
+          developerChoosesDistribution = false
           choosingSystem = true
           generation = UUID()
         }.disabled(!choosingSystem && liveSession?.canChangeChannel != true)
@@ -585,15 +680,6 @@ struct AuroraAppleInstallerApp: App {
         Toggle(PlainLanguage.developerModeMenuItem, isOn: developerModeBinding)
           .keyboardShortcut("d", modifiers: .command)
           .disabled(!canToggleDeveloperMode)
-        if developerMode, !DeveloperMode.shared.stubOverrideCandidates.isEmpty {
-          Picker(PlainLanguage.developerStubMenuTitle, selection: stubOverrideBinding) {
-            Text(PlainLanguage.developerStubDefault).tag(StubOverrideChoice?.none)
-            ForEach(DeveloperMode.shared.stubOverrideCandidates) { choice in
-              Text(choice.title).tag(StubOverrideChoice?.some(choice))
-            }
-          }
-          .disabled(liveSession?.canChangeChannel != true && !choosingSystem)
-        }
       }
       if InstallerBuildProfile.current.showsReleaseChannels {
         CommandMenu(PlainLanguage.channelMenuTitle) {
@@ -646,20 +732,39 @@ struct AuroraAppleInstallerApp: App {
     .defaultSize(width: 780, height: 480)
     // The Window menu's own item, with ⌘L, opens it.
     .commandsRemoved()
+
+    // About and Legal and Trademarks: fixed-size windows opened from the
+    // app menu, the Help menu and About's button.
+    Window("About \(InstallerFlavour.current.productName)", id: InstallerAboutView.windowID) {
+      InstallerAboutView()
+        .preferredColorScheme(previewColorScheme)
+    }
+    .windowResizability(.contentSize)
+    .windowStyle(.hiddenTitleBar)
+    .restorationBehavior(.disabled)
+    .commandsRemoved()
+
+    Window(PlainLanguage.legalWindowTitle, id: LegalNoticesView.windowID) {
+      LegalNoticesView()
+        .preferredColorScheme(previewColorScheme)
+    }
+    .windowResizability(.contentSize)
+    .restorationBehavior(.disabled)
+    .commandsRemoved()
   }
 
   private var previewColorScheme: ColorScheme? {
-    #if DEBUG
+    #if DEBUG || AURORA_PLAYGROUND
       if CommandLine.arguments.contains(where: { $0.hasPrefix("--preview-screen=") }) {
         return CommandLine.arguments.contains("--preview-dark") ? .dark : .light
       }
-      if isSimulation { return simulation.dark ? .dark : .light }
+      if isSimulation { return simulation.appearance.colorScheme }
     #endif
     return nil
   }
 
   private var previewRemovalScenario: String? {
-    #if DEBUG
+    #if DEBUG || AURORA_PLAYGROUND
       if isSimulation { return simulation.removalScenario.rawValue }
     #endif
     return nil
@@ -713,42 +818,18 @@ struct AuroraAppleInstallerApp: App {
 
   @State private var stubOverride: StubOverrideChoice?
 
-  private var stubOverrideBinding: Binding<StubOverrideChoice?> {
-    Binding(
-      get: { stubOverride },
-      set: {
-        DeveloperMode.shared.stubOverride = $0
-        let picked = DeveloperMode.shared.stubOverride
-        guard picked != stubOverride else { return }
-        stubOverride = picked
-        InstallerLog.progress(
-          "macOS stub for the next plan: "
-            + (picked?.title ?? PlainLanguage.developerStubDefault))
-        // The plan on screen was made for the other stub: make it again.
-        if !choosingSystem {
-          liveSession?.cancelPrefetchOnQuit()
-          liveSession = nil
-          generation = UUID()
-        }
-      })
-  }
-
-  /// Turning Developer mode on only shows more options; nothing on screen
-  /// changes. Turning it off drops a developer-only channel, distribution or
-  /// stub, and the plan on screen starts again from the regular defaults.
+  /// Turning Developer mode on opens Developer setup; turning it off drops any
+  /// developer-only channel, distribution or stub, and the plan on screen
+  /// starts again from the regular defaults.
   private func setDeveloperMode(_ on: Bool) {
     guard on != developerMode, canToggleDeveloperMode else { return }
+    let usedDeveloperOverrides = !on && DeveloperMode.shared.hasActiveOverrides
     developerMode = on
+    developerChoosesDistribution = false
     DeveloperMode.shared.isOn = on
     InstallerLog.progress(
       on ? PlainLanguage.developerModeOnLog : PlainLanguage.developerModeOffLog)
-    guard !on else {
-      // The engine offers this Mac's known stubs once, when the menu can show.
-      if DeveloperMode.shared.stubOverrideCandidates.isEmpty {
-        DeveloperMode.shared.stubOverrideCandidates = NativeStubOverride.candidatesForThisMac()
-      }
-      return
-    }
+    guard !on else { return }
     let usedStubOverride = stubOverride != nil
     stubOverride = nil
     let preference = ReleaseChannelPreference()
@@ -757,7 +838,8 @@ struct AuroraAppleInstallerApp: App {
     let regular = DeveloperMode.selectionAfterLeaving(selection)
     let changedSelection = regular != selection
     selection = regular
-    guard usedDeveloperChannel || changedSelection || usedStubOverride else { return }
+    guard usedDeveloperChannel || changedSelection || usedStubOverride || usedDeveloperOverrides
+    else { return }
     if usedDeveloperChannel { channelCheck = UUID() }
     if !choosingSystem {
       liveSession?.cancelPrefetchOnQuit()
@@ -790,5 +872,12 @@ struct AuroraAppleInstallerApp: App {
         generation = UUID()
       }
     )
+  }
+}
+
+extension Playground {
+  /// Gives up this instance's lease so the relaunched one can take it.
+  @MainActor static func releaseInstanceLease() {
+    InstallerApplicationDelegate.current?.releaseInstanceLease()
   }
 }
